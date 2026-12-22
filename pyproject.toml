@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "price-monitor-mcp"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["mcp==2.3.0", "httpx>=0.28,<1"]
+
+[project.scripts]
+price-monitor-mcp = "price_monitor_mcp:main"
+
+[tool.setuptools]
+py-modules = ["price_monitor_mcp"]
