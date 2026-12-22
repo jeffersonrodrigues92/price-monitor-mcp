@@ -11,6 +11,8 @@ Use Python 3.11+ on Unix. Run `python -m pip install .` and `python -m unittest`
 | Tool | Input | Effect |
 | --- | --- | --- |
 | `spot` | A pair such as `ETH-USD` | Fetch a public Coinbase quote over HTTPS. No storage or trading |
+| `list_monitors` | None | List the host's configured currency pairs without network access |
+| `current_prices` | None | Return the same inventory with one fresh quote per distinct pair |
 | `observe` | Watch ID, sample ID, currency, all-in amount, availability, target and direction | Atomically append an observation and evaluate the threshold |
 | `history` | Watch ID and optional limit | Return 1–100 samples, newest first |
 
@@ -21,6 +23,22 @@ Example arguments for `observe` using a fictional item.
 ```
 
 Supply decimal strings and a three-letter uppercase currency. Use `at_most` for a ceiling and `at_least` for a floor. Reuse a sample ID only for retries. Use a new watch for a change in currency, target, direction, seller, variant or conditions. IDs accept 1–80 letters, digits, hyphens or underscores.
+
+## Read-only inventory
+
+For standalone use, set `PRICE_MONITOR_PAIRS=ETH-USD,ETH-EUR` (up to 16 rows).
+An empty setting lists no pairs. Embedded hosts can supply a trusted
+`build(root, monitors=callback)` returning `{"status":"ok","monitors":[{"pair":"ETH-USD"}]}`.
+Only supply public-safe fields intended for the authorized caller. The callback
+runs on every read and may signal an incomplete inventory with `partial`.
+Tool arguments cannot select a different inventory. Keep the host and transport private.
+
+Spot amounts are positive decimal strings with up to 18 fractional digits.
+Use the returned `amount`, `currency`, `retrieved_at` and `source` together.
+Round only for display. Stored observations and targets still accept up to
+10 fractional digits. A batch with missing quotes returns `partial` with
+per-pair status. An unreadable inventory returns `unavailable`. Never
+substitute a historical value. The read-only tools do not open the database.
 
 ## Scheduling and delivery
 

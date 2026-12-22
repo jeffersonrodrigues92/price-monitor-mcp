@@ -2,6 +2,7 @@
 import os
 import re
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -24,8 +25,18 @@ def key(value):
     return value
 
 
+PAIR = re.compile(r"[A-Z0-9]{2,10}-[A-Z]{3}")
+
+
+def valid_quote_amount(value):
+    # Quoted precision is independent of the persisted offer/threshold contract.
+    return (isinstance(value, str)
+            and re.fullmatch(r"(0|[1-9][0-9]{0,13})(\.[0-9]{1,18})?", value)
+            and Decimal(value) > 0)
+
+
 def quote(pair):
-    if not re.fullmatch(r"[A-Z0-9]{2,10}-[A-Z]{3}", pair):
+    if not PAIR.fullmatch(pair):
         raise ValueError
     source = "https://api.coinbase.com/v2/prices/" + pair + "/spot"
     with httpx.Client(timeout=8, trust_env=False, follow_redirects=False) as client:
@@ -40,7 +51,7 @@ def quote(pair):
                     raise ValueError
     import json
     data = json.loads(body)["data"]
-    if data["base"] + "-" + data["currency"] != pair or money(data["amount"]) <= 0:
+    if data["base"] + "-" + data["currency"] != pair or not valid_quote_amount(data["amount"]):
         raise ValueError
     return {"amount": data["amount"], "currency": data["currency"], "source": source,
             "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
@@ -86,16 +97,54 @@ def record(root, watch, sample, currency, amount, available, target, direction):
                 "alert": bool(matched and not (prev and prev["matched"]))}
 
 
-def build(root: Path):
+def read_quote(pair):
+    try:
+        return {"status": "ok", **quote(pair)}
+    except Exception:
+        return {"status": "unavailable"}
+
+
+def configured_pairs():
+    pairs = dict.fromkeys(p.strip() for p in os.environ.get("PRICE_MONITOR_PAIRS", "").split(",") if p.strip())
+    return {"status": "ok", "monitors": [{"pair": p} for p in pairs]}
+
+
+def build(root: Path, *, monitors=None):
     server = MCPServer("price-monitor", instructions="Observations only. Never trade, buy or imply delivery.")
 
     @server.tool()
     def spot(pair: str) -> dict:
         """Read a public Coinbase spot quote for a BASE-QUOTE pair. Does not persist or alert."""
+        return read_quote(pair)
+
+    def inventory():
+        # Only a trusted host can supply monitor metadata. Tool callers cannot
+        # choose a file, URL, identity or callback.
         try:
-            return {"status": "ok", **quote(pair)}
+            data = (monitors or configured_pairs)()
+            rows = data["monitors"]
+            if (data["status"] not in ("ok", "partial") or not isinstance(rows, list)
+                    or len(rows) > 16 or not all(PAIR.fullmatch(row["pair"]) for row in rows)):
+                raise ValueError
+            return {"status": data["status"], "monitors": rows}
         except Exception:
-            return {"status": "unavailable"}
+            return {"status": "unavailable", "monitors": []}
+
+    @server.tool()
+    def list_monitors() -> dict:
+        """List configured pair monitors without fetching quotes or reading history."""
+        return inventory()
+
+    @server.tool()
+    def current_prices() -> dict:
+        """Read configured monitors and their current spot prices, source URLs and UTC times."""
+        data = inventory()
+        pairs = list(dict.fromkeys(row["pair"] for row in data["monitors"]))
+        with ThreadPoolExecutor(max_workers=4) as workers:
+            quotes = dict(zip(pairs, workers.map(read_quote, pairs)))
+        if any(q["status"] != "ok" for q in quotes.values()):
+            data["status"] = "partial"
+        return {**data, "quotes": quotes}
 
     @server.tool()
     def observe(watch: str, sample: str, currency: str, amount: str, available: bool,
